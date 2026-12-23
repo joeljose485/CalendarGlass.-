@@ -1,3 +1,4 @@
+
 package com.calendarglass
 
 import android.app.PendingIntent
@@ -11,86 +12,248 @@ import android.widget.RemoteViews
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
+import java.util.Calendar
 import java.util.Locale
 
 class CalendarWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+
+    override fun onUpdate(
+        context: Context,
+        manager: AppWidgetManager,
+        ids: IntArray
+    ) {
         ids.forEach { updateWidget(context, manager, it) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_PREVIOUS || intent.action == ACTION_NEXT) {
-            val prefs = context.getSharedPreferences("calendar_glass", Context.MODE_PRIVATE)
-            val today = LocalDate.now()
-            val current = YearMonth.of(
-                prefs.getInt("year", today.year),
-                prefs.getInt("month", today.monthValue)
-            )
-            val shown = if (intent.action == ACTION_PREVIOUS) current.minusMonths(1) else current.plusMonths(1)
-            prefs.edit().putInt("year", shown.year).putInt("month", shown.monthValue).apply()
-            val manager = AppWidgetManager.getInstance(context)
-            manager.getAppWidgetIds(ComponentName(context, CalendarWidgetProvider::class.java))
-                .forEach { updateWidget(context, manager, it) }
+
+        when (intent.action) {
+            ACTION_PREV, ACTION_NEXT -> {
+                val id = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                )
+
+                if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    val key = "month_offset_$id"
+                    val delta = if (intent.action == ACTION_PREV) -1 else 1
+
+                    prefs.edit()
+                        .putInt(key, prefs.getInt(key, 0) + delta)
+                        .apply()
+
+                    updateWidget(
+                        context,
+                        AppWidgetManager.getInstance(context),
+                        id
+                    )
+                }
+            }
+
+            Intent.ACTION_DATE_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_LOCALE_CHANGED -> {
+                val manager = AppWidgetManager.getInstance(context)
+                val ids = manager.getAppWidgetIds(
+                    ComponentName(context, CalendarWidgetProvider::class.java)
+                )
+                ids.forEach { updateWidget(context, manager, it) }
+            }
         }
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+
+        appWidgetIds.forEach {
+            editor.remove("month_offset_$it")
+        }
+
+        editor.apply()
+        super.onDeleted(context, appWidgetIds)
+    }
+
     companion object {
-        const val ACTION_PREVIOUS = "com.calendarglass.PREVIOUS_MONTH"
-        const val ACTION_NEXT = "com.calendarglass.NEXT_MONTH"
+        private const val PREFS = "calendar_glass_preferences"
+        private const val ACTION_PREV = "com.joel.calendarwidget.PREV_MONTH"
+        private const val ACTION_NEXT = "com.joel.calendarwidget.NEXT_MONTH"
 
-        private fun updateWidget(context: Context, manager: AppWidgetManager, appWidgetId: Int) {
-            val today = LocalDate.now()
-            val prefs = context.getSharedPreferences("calendar_glass", Context.MODE_PRIVATE)
-            val shown = YearMonth.of(
-                prefs.getInt("year", today.year),
-                prefs.getInt("month", today.monthValue)
+        fun updateWidget(
+            context: Context,
+            manager: AppWidgetManager,
+            widgetId: Int
+        ) {
+            val views = RemoteViews(
+                context.packageName,
+                R.layout.widget_calendar
             )
-            val views = RemoteViews(context.packageName, R.layout.widget_calendar)
-            views.setTextViewText(R.id.today_weekday,
-                today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()).uppercase(Locale.getDefault()))
-            views.setTextViewText(R.id.today_number, today.dayOfMonth.toString())
-            views.setTextViewText(R.id.today_month,
-                today.month.getDisplayName(TextStyle.FULL, Locale.getDefault()) + " " + today.year)
-            views.setTextViewText(R.id.month_title,
-                shown.month.getDisplayName(TextStyle.FULL, Locale.getDefault()) + " " + shown.year)
 
-            val previous = Intent(context, CalendarWidgetProvider::class.java).setAction(ACTION_PREVIOUS)
-            val next = Intent(context, CalendarWidgetProvider::class.java).setAction(ACTION_NEXT)
-            views.setOnClickPendingIntent(R.id.previous_month, PendingIntent.getBroadcast(
-                context, 1, previous, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            views.setOnClickPendingIntent(R.id.next_month, PendingIntent.getBroadcast(
-                context, 2, next, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            val today = LocalDate.now()
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val offset = prefs.getInt("month_offset_$widgetId", 0)
+            val month = YearMonth.from(today).plusMonths(offset.toLong())
+            val locale = Locale.getDefault()
 
-            val first = shown.atDay(1)
-            val offset = first.dayOfWeek.value % 7 // Sunday-first
-            val start = first.minusDays(offset.toLong())
-            val labels = listOf("S", "M", "T", "W", "T", "F", "S")
-            views.removeAllViews(R.id.calendar_grid)
-            for (row in 0 until 7) {
-                val rowView = RemoteViews(context.packageName, R.layout.calendar_row)
-                for (col in 0 until 7) {
-                    val cell = RemoteViews(context.packageName, R.layout.calendar_cell)
-                    if (row == 0) {
-                        cell.setTextViewText(R.id.cell_text, labels[col])
-                        cell.setTextColor(R.id.cell_text, Color.rgb(137, 147, 165))
-                    } else {
-                        val date = start.plusDays(((row - 1) * 7 + col).toLong())
-                        val isToday = date == today
-                        cell.setTextViewText(R.id.cell_text, date.dayOfMonth.toString())
-                        cell.setTextColor(R.id.cell_text, when {
-                            isToday -> Color.WHITE
-                            date.month == shown.month -> Color.rgb(23, 32, 51)
-                            else -> Color.rgb(184, 191, 202)
-                        })
-                        if (isToday) cell.setInt(R.id.cell_text, "setBackgroundResource", R.drawable.today_dot)
-                        else cell.setInt(R.id.cell_text, "setBackgroundResource", 0)
-                    }
-                    rowView.addView(R.id.calendar_row, cell)
+            views.setTextViewText(
+                R.id.today_number,
+                today.dayOfMonth.toString()
+            )
+
+            views.setTextViewText(
+                R.id.today_weekday,
+                today.dayOfWeek.getDisplayName(TextStyle.FULL, locale)
+            )
+
+            views.setTextViewText(
+                R.id.today_month,
+                today.month.getDisplayName(TextStyle.FULL, locale) +
+                    " " + today.year
+            )
+
+            views.setTextViewText(
+                R.id.month_title,
+                month.month.getDisplayName(TextStyle.FULL, locale) +
+                    " " + month.year
+            )
+
+            val calendar = Calendar.getInstance()
+            val firstDay = calendar.firstDayOfWeek
+
+            val weekdayIds = intArrayOf(
+                R.id.wd0, R.id.wd1, R.id.wd2, R.id.wd3,
+                R.id.wd4, R.id.wd5, R.id.wd6
+            )
+
+            for (i in 0..6) {
+                val calendarDay = ((firstDay - 1 + i) % 7) + 1
+                val labelDate = Calendar.getInstance().apply {
+                    set(Calendar.DAY_OF_WEEK, calendarDay)
                 }
-                views.addView(R.id.calendar_grid, rowView)
+
+                val label = java.text.SimpleDateFormat(
+                    "EEEEE",
+                    locale
+                ).format(labelDate.time)
+
+                views.setTextViewText(
+                    weekdayIds[i],
+                    label.uppercase(locale)
+                )
             }
-            manager.updateAppWidget(appWidgetId, views)
+
+            val first = month.atDay(1)
+            val firstIso = first.dayOfWeek.value
+            val firstCalendar =
+                if (firstDay == Calendar.SUNDAY) 7 else firstDay - 1
+
+            val offsetDays = Math.floorMod(
+                firstIso - firstCalendar,
+                7
+            )
+
+            for (cell in 0 until 42) {
+                val row = cell / 7
+                val col = cell % 7
+                val name = "day_${row}_${col}"
+
+                val id = context.resources.getIdentifier(
+                    name,
+                    "id",
+                    context.packageName
+                )
+
+                val dayNumber = cell - offsetDays + 1
+
+                if (dayNumber in 1..month.lengthOfMonth()) {
+                    views.setTextViewText(id, dayNumber.toString())
+
+                    val isToday =
+                        offset == 0 && dayNumber == today.dayOfMonth
+
+                    if (isToday) {
+                        views.setInt(
+                            id,
+                            "setBackgroundResource",
+                            R.drawable.today_circle
+                        )
+                        views.setTextColor(id, Color.WHITE)
+                    } else {
+                        views.setInt(
+                            id,
+                            "setBackgroundResource",
+                            0
+                        )
+                        views.setTextColor(
+                            id,
+                            Color.rgb(23, 32, 44)
+                        )
+                    }
+                } else {
+                    views.setTextViewText(id, "")
+                    views.setInt(
+                        id,
+                        "setBackgroundResource",
+                        0
+                    )
+                }
+            }
+
+            views.setOnClickPendingIntent(
+                R.id.prev_month,
+                monthPendingIntent(context, widgetId, ACTION_PREV, 1)
+            )
+
+            views.setOnClickPendingIntent(
+                R.id.next_month,
+                monthPendingIntent(context, widgetId, ACTION_NEXT, 2)
+            )
+
+            val openCalendar = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_APP_CALENDAR)
+
+            val openPending = PendingIntent.getActivity(
+                context,
+                widgetId + 9000,
+                openCalendar,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
+
+            views.setOnClickPendingIntent(
+                R.id.widget_root,
+                openPending
+            )
+
+            manager.updateAppWidget(widgetId, views)
+        }
+
+        private fun monthPendingIntent(
+            context: Context,
+            widgetId: Int,
+            action: String,
+            code: Int
+        ): PendingIntent {
+            val intent = Intent(
+                context,
+                CalendarWidgetProvider::class.java
+            ).apply {
+                this.action = action
+                putExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    widgetId
+                )
+            }
+
+            return PendingIntent.getBroadcast(
+                context,
+                widgetId * 10 + code,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
         }
     }
 }
