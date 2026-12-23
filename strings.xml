@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CalendarGlass</string>
+    <string name="widget_description">A clean monthly calendar with today's date.</string>
+</resources>
